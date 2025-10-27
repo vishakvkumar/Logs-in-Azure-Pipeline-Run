@@ -1,0 +1,55 @@
+# Step 4: Run DLT notebooks and log detailed errors
+  - task: PowerShell@2
+    displayName: 'Run DLT notebooks with enhanced error tracking'
+    inputs:
+      targetType: 'inline'
+      script: |
+        $DLTListPath = "$(Pipeline.Workspace)/dlt_files_to_deploy.txt"
+        if (-not (Test-Path $DLTListPath)) {
+          Write-Warning "No DLT notebooks found. Skipping execution."
+          exit 0
+        }
+
+        $DLTNotebooks = Get-Content $DLTListPath | Where-Object { $_ -ne "" }
+        if ($DLTNotebooks.Count -eq 0) {
+          Write-Host "No DLT notebooks to deploy."
+          exit 0
+        }
+
+        $ErrorCount = 0
+
+        Write-Host "🚀 Starting DLT notebook execution..."
+        foreach ($nb in $DLTNotebooks) {
+          Write-Host "----------------------------------------"
+          Write-Host "🔹 Executing notebook: $nb"
+
+          try {
+            $runResult = databricks runs submit --json "{ \"run_name\": \"CI_DLT_Run\", \"existing_cluster_id\": \"$(DatabricksClusterId)\", \"notebook_task\": { \"notebook_path\": \"$nb\" } }" | ConvertFrom-Json
+            $runId = $runResult.run_id
+            Write-Host "Run ID: $runId"
+
+            databricks runs wait --run-id $runId | Out-Null
+            $runOutput = databricks runs get-output --run-id $runId | ConvertFrom-Json
+
+            if ($runOutput.error) {
+              Write-Host "❌ Notebook FAILED: $nb"
+              Write-Host "Error Type: $($runOutput.error_type)"
+              Write-Host "Error Message: $($runOutput.error)"
+              Write-Host "Stack Trace: $($runOutput.error_trace)"
+              $ErrorCount++
+            } else {
+              Write-Host "✅ Notebook Succeeded: $nb"
+            }
+          } catch {
+            Write-Host "🔥 Exception occurred while executing $nb"
+            Write-Host "Error Details: $($_.Exception.Message)"
+            $ErrorCount++
+          }
+        }
+
+        if ($ErrorCount -gt 0) {
+          Write-Error "💥 $ErrorCount notebooks failed during deployment. Check logs above for details."
+          exit 1
+        } else {
+          Write-Host "🎉 All DLT notebooks executed successfully."
+        }
